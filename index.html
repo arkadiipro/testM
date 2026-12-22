@@ -1,108 +1,287 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="uk">
 <head>
-  <meta charset="utf-8">
-  <title>EV3 Raw Sensor Test</title>
-  <style>
-    body{margin:0;padding:24px;background:#0b0f17;color:#e6eef8;font:14px/1.5 system-ui,sans-serif}
-    .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
-    button,select{background:#162030;color:#fff;border:1px solid #2e435d;border-radius:8px;padding:8px 12px;font:inherit}
-    button{cursor:pointer;font-weight:700}
-    pre{background:#070a10;border:1px solid #233246;border-radius:10px;padding:14px;min-height:240px;white-space:pre-wrap;font-family:ui-monospace,Consolas,monospace;font-size:12px}
-  </style>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EV3 Датчик Дальності (Bluetooth)</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #121212;
+            color: #ffffff;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+        }
+        .card {
+            background-color: #1e1e1e;
+            padding: 30px 40px;
+            border-radius: 16px;
+            box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+            text-align: center;
+            max-width: 400px;
+            width: 90%;
+        }
+        h1 {
+            font-size: 22px;
+            margin-bottom: 20px;
+            color: #e0e0e0;
+        }
+        .controls {
+            margin-bottom: 25px;
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+            align-items: center;
+        }
+        select, button {
+            padding: 10px 16px;
+            font-size: 16px;
+            border-radius: 8px;
+            border: none;
+            cursor: pointer;
+        }
+        select {
+            background-color: #2c2c2c;
+            color: white;
+            border: 1px solid #444;
+        }
+        button {
+            background-color: #d32f2f; /* Фірмовий червоний LEGO */
+            color: white;
+            font-weight: bold;
+            transition: background 0.2s;
+        }
+        button:hover {
+            background-color: #b71c1c;
+        }
+        button.connected {
+            background-color: #388e3c;
+        }
+        .display {
+            background-color: #000000;
+            border: 2px solid #333;
+            border-radius: 12px;
+            padding: 25px;
+            margin-bottom: 15px;
+        }
+        .distance-val {
+            font-size: 56px;
+            font-weight: bold;
+            color: #00e676;
+            font-variant-numeric: tabular-nums;
+        }
+        .unit {
+            font-size: 20px;
+            color: #888;
+        }
+        .bar-container {
+            width: 100%;
+            height: 12px;
+            background-color: #2c2c2c;
+            border-radius: 6px;
+            overflow: hidden;
+            margin-top: 15px;
+        }
+        .bar {
+            height: 100%;
+            width: 0%;
+            background-color: #00e676;
+            transition: width 0.15s ease, background-color 0.15s ease;
+        }
+        .status {
+            font-size: 14px;
+            color: #aaa;
+            margin-top: 10px;
+        }
+    </style>
 </head>
 <body>
-  <div class="row">
-    <button id="connBtn">Підключити EV3</button>
-    <select id="portSel">
-      <option value="0">IN1 (0)</option>
-      <option value="1">IN2 (1)</option>
-      <option value="2">IN3 (2)</option>
-      <option value="3" selected>IN4 (3)</option>
-    </select>
-    <select id="modeSel">
-      <option value="0">Mode 0</option>
-      <option value="1">Mode 1</option>
-      <option value="2">Mode 2</option>
-    </select>
-    <button id="onceBtn" disabled>Читати раз</button>
-    <button id="autoBtn" disabled>Авто 1 сек</button>
-  </div>
-  <pre id="out">Готово. Натисни «Підключити EV3».</pre>
+
+<div class="card">
+    <h1>LEGO EV3 • Датчик дальності</h1>
+    
+    <div class="controls">
+        <select id="portSelect" title="Вибір порту датчика">
+            <option value="0">Порт 1</option>
+            <option value="1">Порт 2</option>
+            <option value="2">Порт 3</option>
+            <option value="3">Порт 4</option>
+        </select>
+        <button id="connectBtn">Підключити EV3</button>
+    </div>
+
+    <div class="display">
+        <span class="distance-val" id="distanceDisplay">---</span>
+        <span class="unit">см</span>
+        <div class="bar-container">
+            <div class="bar" id="distanceBar"></div>
+        </div>
+    </div>
+
+    <div class="status" id="statusText">Статус: Очікування підключення...</div>
+</div>
+
 <script>
-(() => {
-  const $ = id => document.getElementById(id);
-  let port = null, writer = null, reader = null, timer = null, msgId = 1, rx = new Uint8Array(0);
-  const waiters = new Map();
-  const hex = u8 => [...u8].map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
-  const log = s => { $('out').textContent = `[${new Date().toLocaleTimeString('uk-UA')}] ${s}\n` + $('out').textContent; };
+    let port = null;
+    let writer = null;
+    let reader = null;
+    let isConnected = false;
+    let pollingInterval = null;
 
-  function ingest(chunk) {
-    const m = new Uint8Array(rx.length + chunk.length);
-    m.set(rx); m.set(chunk, rx.length); rx = m;
-    while (rx.length >= 2) {
-      const len = rx[0] | (rx[1] << 8);
-      if (len < 3 || len > 512) { rx = rx.slice(1); continue; }
-      if (rx.length < len + 2) break;
-      const body = rx.slice(2, 2 + len);
-      rx = rx.slice(2 + len);
-      const id = body[0] | (body[1] << 8);
-      const type = body[2];
-      const fn = waiters.get(id);
-      if (fn) { waiters.delete(id); fn({ type, payload: body.slice(3) }); }
-    }
-  }
+    const connectBtn = document.getElementById('connectBtn');
+    const portSelect = document.getElementById('portSelect');
+    const distanceDisplay = document.getElementById('distanceDisplay');
+    const distanceBar = document.getElementById('distanceBar');
+    const statusText = document.getElementById('statusText');
 
-  async function readOnce() {
-    const portIdx = Number($('portSel').value);
-    const mode = Number($('modeSel').value);
-    const id = msgId++ & 0xFFFF;
-    // opInput_Device ReadySI (0x99, 0x1D): LAYER=0, NO=portIdx, TYPE=0(don't change), MODE=mode, VALUES=1, GV0(0)
-    const bc = [0x99, 0x1D, 0x00, portIdx, 0x00, mode, 0x01, 0xC0];
-    const body = [id & 0xFF, (id >> 8) & 0xFF, 0x00, 0x04, 0x00, ...bc];
-    const pkt = new Uint8Array(body.length + 2);
-    pkt[0] = body.length & 0xFF; pkt[1] = (body.length >> 8) & 0xFF; pkt.set(body, 2);
-
-    const reply = await new Promise(resolve => {
-      const t = setTimeout(() => { waiters.delete(id); resolve(null); }, 400);
-      waiters.set(id, r => { clearTimeout(t); resolve(r); });
-      writer.write(pkt).catch(() => { clearTimeout(t); waiters.delete(id); resolve(null); });
+    connectBtn.addEventListener('click', async () => {
+        if (isConnected) {
+            await disconnectEV3();
+        } else {
+            await connectEV3();
+        }
     });
 
-    if (!reply) return log(`IN${portIdx + 1} mode=${mode}: TIMEOUT (відповідь не прийшла)`);
-    let f32 = 'n/a';
-    if (reply.payload.length >= 4) {
-      const v = new DataView(reply.payload.buffer, reply.payload.byteOffset, 4).getFloat32(0, true);
-      f32 = Number.isFinite(v) ? v.toFixed(2) : 'NaN';
-    }
-    log(`IN${portIdx + 1} mode=${mode}: type=0x${reply.type.toString(16)} f32=${f32} raw=[${hex(reply.payload)}]`);
-  }
-
-  $('connBtn').onclick = async () => {
-    port = await navigator.serial.requestPort();
-    await port.open({ baudRate: 115200 });
-    writer = port.writable.getWriter();
-    reader = port.readable.getReader();
-    (async () => {
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          if (value?.length) ingest(value);
+    async function connectEV3() {
+        if (!("serial" in navigator)) {
+            alert("Твій браузер не підтримує Web Serial! Відкрий цей файл у Google Chrome або Microsoft Edge.");
+            return;
         }
-      } catch {}
-    })();
-    $('onceBtn').disabled = $('autoBtn').disabled = false;
-    log('Підключено.');
-  };
 
-  $('onceBtn').onclick = () => void readOnce();
-  $('autoBtn').onclick = () => {
-    if (timer) { clearInterval(timer); timer = null; $('autoBtn').textContent = 'Авто 1 сек'; return; }
-    $('autoBtn').textContent = 'Стоп авто';
-    timer = setInterval(() => void readOnce(), 1000);
-  };
-})();
+        try {
+            statusText.textContent = "Вибір COM-порту...";
+            port = await navigator.serial.requestPort();
+            await port.open({ baudRate: 115200 });
+
+            writer = port.writable.getWriter();
+            reader = port.readable.getReader();
+
+            isConnected = true;
+            connectBtn.textContent = "Відключити";
+            connectBtn.classList.add('connected');
+            statusText.textContent = "Підключено! Зчитування даних...";
+
+            // Опитуємо датчик кожні 150 мілісекунд
+            pollingInterval = setInterval(readUltrasonicSensor, 150);
+
+        } catch (err) {
+            console.error(err);
+            statusText.textContent = "Помилка підключення: " + err.message;
+        }
+    }
+
+    async function disconnectEV3() {
+        clearInterval(pollingInterval);
+        isConnected = false;
+        
+        try {
+            if (reader) {
+                await reader.cancel();
+                reader.releaseLock();
+            }
+            if (writer) {
+                writer.releaseLock();
+            }
+            if (port) {
+                await port.close();
+            }
+        } catch (e) {
+            console.error(e);
+        }
+
+        connectBtn.textContent = "Підключити EV3";
+        connectBtn.classList.remove('connected');
+        distanceDisplay.textContent = "---";
+        distanceBar.style.width = "0%";
+        statusText.textContent = "Статус: Відключено";
+    }
+
+    async function readUltrasonicSensor() {
+        if (!isConnected || !writer || !reader) return;
+
+        const sensorPort = parseInt(portSelect.value); // 0 = Порт 1, 1 = Порт 2...
+
+        // Пряма команда EV3 (Direct Command) для читання датчика (opInput_Device = 0x99, READY_SI = 0x1D)
+        // Повертає значення у форматі Float32 (4 байти) в сантиметрах
+        const command = new Uint8Array([
+            0x0D, 0x00, // Довжина пакета (13 байт)
+            0x01, 0x00, // Лічильник повідомлень (Message Counter)
+            0x00,       // Тип команди: 0x00 = Direct Command з відповіддю
+            0x04, 0x00, // Виділити 4 глобальних байти для відповіді (Float32)
+            0x99,       // opInput_Device
+            0x1D,       // CMD: READY_SI (читати в одиницях СІ — сантиметри)
+            0x00,       // Layer 0
+            sensorPort, // Порт датчика (0..3)
+            0x00,       // Type: 0 (не змінювати тип датчика)
+            0x00,       // Mode: 0 (відстань в см для ультразвукового датчика)
+            0x01,       // Кількість значень: 1
+            0x60        // Записати результат у глобальну змінну GV0 (0x60)
+        ]);
+
+        try {
+            await writer.write(command);
+
+            // Читаємо відповідь від EV3 (очікуємо 9 байт: 2 байти довжини + 2 байти лічильника + 1 байт статусу + 4 байти float)
+            let response = new Uint8Array(0);
+            const timeout = Date.now() + 300; // Таймаут 300 мс
+
+            while (response.length < 9 && Date.now() < timeout) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                if (value) {
+                    const temp = new Uint8Array(response.length + value.length);
+                    temp.set(response);
+                    temp.set(value, response.length);
+                    response = temp;
+                }
+            }
+
+            if (response.length >= 9 && response[4] === 0x02) { // 0x02 = DIRECT_REPLY (успіх)
+                // Декодуємо 4 байти (індекси 5..8) у число з плаваючою комою (Little-Endian)
+                const view = new DataView(response.buffer, response.byteOffset + 5, 4);
+                const distanceCm = view.getFloat32(0, true);
+
+                updateUI(distanceCm);
+            }
+        } catch (err) {
+            console.error("Помилка читання:", err);
+            statusText.textContent = "Втрачено зв'язок з EV3";
+            await disconnectEV3();
+        }
+    }
+
+    function updateUI(cm) {
+        if (cm >= 255 || isNaN(cm)) {
+            distanceDisplay.textContent = "> 255";
+            distanceBar.style.width = "100%";
+            distanceBar.style.backgroundColor = "#00e676";
+            return;
+        }
+
+        const rounded = cm.toFixed(1);
+        distanceDisplay.textContent = rounded;
+
+        // Візуальна шкала (максимум 255 см)
+        const percent = Math.min(100, Math.max(0, (cm / 255) * 100));
+        distanceBar.style.width = percent + "%";
+
+        // Зміна кольору при наближенні перешкоди
+        if (cm < 15) {
+            distanceBar.style.backgroundColor = "#ff1744"; // Червоний (близько)
+            distanceDisplay.style.color = "#ff1744";
+        } else if (cm < 40) {
+            distanceBar.style.backgroundColor = "#ffea00"; // Жовтий (середньо)
+            distanceDisplay.style.color = "#ffea00";
+        } else {
+            distanceBar.style.backgroundColor = "#00e676"; // Зелений (далеко)
+            distanceDisplay.style.color = "#00e676";
+        }
+    }
 </script>
+
 </body>
 </html>
