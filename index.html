@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <title>EV3 Raw Sensor Test</title>
+  <style>
+    body{margin:0;padding:24px;background:#0b0f17;color:#e6eef8;font:14px/1.5 system-ui,sans-serif}
+    .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+    button,select{background:#162030;color:#fff;border:1px solid #2e435d;border-radius:8px;padding:8px 12px;font:inherit}
+    button{cursor:pointer;font-weight:700}
+    pre{background:#070a10;border:1px solid #233246;border-radius:10px;padding:14px;min-height:240px;white-space:pre-wrap;font-family:ui-monospace,Consolas,monospace;font-size:12px}
+  </style>
+</head>
+<body>
+  <div class="row">
+    <button id="connBtn">Підключити EV3</button>
+    <select id="portSel">
+      <option value="0">IN1 (0)</option>
+      <option value="1">IN2 (1)</option>
+      <option value="2">IN3 (2)</option>
+      <option value="3" selected>IN4 (3)</option>
+    </select>
+    <select id="modeSel">
+      <option value="0">Mode 0</option>
+      <option value="1">Mode 1</option>
+      <option value="2">Mode 2</option>
+    </select>
+    <button id="onceBtn" disabled>Читати раз</button>
+    <button id="autoBtn" disabled>Авто 1 сек</button>
+  </div>
+  <pre id="out">Готово. Натисни «Підключити EV3».</pre>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  let port = null, writer = null, reader = null, timer = null, msgId = 1, rx = new Uint8Array(0);
+  const waiters = new Map();
+  const hex = u8 => [...u8].map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+  const log = s => { $('out').textContent = `[${new Date().toLocaleTimeString('uk-UA')}] ${s}\n` + $('out').textContent; };
+
+  function ingest(chunk) {
+    const m = new Uint8Array(rx.length + chunk.length);
+    m.set(rx); m.set(chunk, rx.length); rx = m;
+    while (rx.length >= 2) {
+      const len = rx[0] | (rx[1] << 8);
+      if (len < 3 || len > 512) { rx = rx.slice(1); continue; }
+      if (rx.length < len + 2) break;
+      const body = rx.slice(2, 2 + len);
+      rx = rx.slice(2 + len);
+      const id = body[0] | (body[1] << 8);
+      const type = body[2];
+      const fn = waiters.get(id);
+      if (fn) { waiters.delete(id); fn({ type, payload: body.slice(3) }); }
+    }
+  }
+
+  async function readOnce() {
+    const portIdx = Number($('portSel').value);
+    const mode = Number($('modeSel').value);
+    const id = msgId++ & 0xFFFF;
+    // opInput_Device ReadySI (0x99, 0x1D): LAYER=0, NO=portIdx, TYPE=0(don't change), MODE=mode, VALUES=1, GV0(0)
+    const bc = [0x99, 0x1D, 0x00, portIdx, 0x00, mode, 0x01, 0xC0];
+    const body = [id & 0xFF, (id >> 8) & 0xFF, 0x00, 0x04, 0x00, ...bc];
+    const pkt = new Uint8Array(body.length + 2);
+    pkt[0] = body.length & 0xFF; pkt[1] = (body.length >> 8) & 0xFF; pkt.set(body, 2);
+
+    const reply = await new Promise(resolve => {
+      const t = setTimeout(() => { waiters.delete(id); resolve(null); }, 400);
+      waiters.set(id, r => { clearTimeout(t); resolve(r); });
+      writer.write(pkt).catch(() => { clearTimeout(t); waiters.delete(id); resolve(null); });
+    });
+
+    if (!reply) return log(`IN${portIdx + 1} mode=${mode}: TIMEOUT (відповідь не прийшла)`);
+    let f32 = 'n/a';
+    if (reply.payload.length >= 4) {
+      const v = new DataView(reply.payload.buffer, reply.payload.byteOffset, 4).getFloat32(0, true);
+      f32 = Number.isFinite(v) ? v.toFixed(2) : 'NaN';
+    }
+    log(`IN${portIdx + 1} mode=${mode}: type=0x${reply.type.toString(16)} f32=${f32} raw=[${hex(reply.payload)}]`);
+  }
+
+  $('connBtn').onclick = async () => {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    writer = port.writable.getWriter();
+    reader = port.readable.getReader();
+    (async () => {
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value?.length) ingest(value);
+        }
+      } catch {}
+    })();
+    $('onceBtn').disabled = $('autoBtn').disabled = false;
+    log('Підключено.');
+  };
+
+  $('onceBtn').onclick = () => void readOnce();
+  $('autoBtn').onclick = () => {
+    if (timer) { clearInterval(timer); timer = null; $('autoBtn').textContent = 'Авто 1 сек'; return; }
+    $('autoBtn').textContent = 'Стоп авто';
+    timer = setInterval(() => void readOnce(), 1000);
+  };
+})();
+</script>
+</body>
+</html>
